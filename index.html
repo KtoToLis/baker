@@ -1,0 +1,153 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>FinLis · baker v2 — 3D-модель → спрайт-лист 360° (сетка)</title>
+<style>
+:root{color-scheme:dark}
+body{margin:0;font:16px/1.45 system-ui,-apple-system,Segoe UI,Roboto,sans-serif;background:#0b0d14;color:#eaeefc;display:grid;place-items:start center;min-height:100vh;padding:20px}
+main{width:min(720px,100%);background:#161a26;border:1px solid #2b3350;border-radius:18px;padding:22px}
+h1{margin:0 0 4px;font-size:24px}p.s{margin:0 0 16px;color:#a9b0c6;font-size:14px}
+label{display:block;margin:12px 0 4px;font-size:13px;color:#a9b0c6}
+input,select,button{font:inherit;color:inherit;border-radius:10px;border:1px solid #2b3350;background:#0d101a;padding:10px;box-sizing:border-box}
+input[type=file]{width:100%}select{width:100%}input[type=range]{width:100%;padding:0}
+.g{display:grid;grid-template-columns:1fr 1fr;gap:0 14px}@media(max-width:560px){.g{grid-template-columns:1fr}}
+button{cursor:pointer;background:#ff9900;color:#111;font-weight:700;border:0;width:100%;margin-top:16px;padding:13px}
+button:disabled{opacity:.45;cursor:not-allowed}
+#bar{height:8px;border-radius:4px;background:#2b3350;margin-top:14px;overflow:hidden}#bar i{display:block;height:100%;width:0;background:#ff9900;transition:width .1s}
+#msg{margin-top:10px;font-size:14px;min-height:20px;color:#a9b0c6}#msg.er{color:#ff8a8a}
+pre{background:#0d101a;border:1px dashed #2b3350;border-radius:10px;padding:10px;overflow:auto;font-size:13px;user-select:all}
+#prev{width:100%;border-radius:10px;background:#000;margin-top:10px;display:none}
+small{color:#7f87a3}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.js","three/addons/":"https://cdn.jsdelivr.net/npm/three@0.160.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<main>
+  <h1>🦊 FinLis · baker v2</h1>
+  <p class="s">Загрузите 3D-модель (.glb или .gltf). Утилита снимет один оборот на 360° в невидимом Three.js-канвасе, сама обрежет кадр по объекту и сложит кадры сеткой в один .webp для карточек «Имущества».</p>
+
+  <label for="file">Модель (.glb / .gltf, без внешних файлов)</label>
+  <input id="file" type="file" accept=".glb,.gltf,model/gltf-binary,model/gltf+json">
+
+  <div class="g">
+    <div><label for="slot">Для карточки</label>
+      <select id="slot"><option value="car">car — Машины</option><option value="house">house — Недвижимость</option><option value="watch">watch — Часы</option><option value="ship">ship — Яхты</option></select></div>
+    <div><label for="n">Кадров за оборот</label>
+      <select id="n"><option selected>36</option><option>30</option><option>24</option></select></div>
+    <div><label for="size">Большая сторона кадра, px</label>
+      <select id="size"><option>384</option><option selected>512</option><option>640</option><option>768</option></select></div>
+    <div><label for="ss">Сглаживание (рендер крупнее и уменьшение)</label>
+      <select id="ss"><option value="2" selected>×2 — чётче края</option><option value="1">×1 — быстрее</option><option value="3">×3 — максимум</option></select></div>
+    <div><label for="bg">Фон</label>
+      <select id="bg"><option value="transparent">Прозрачный</option><option value="black">Чёрный #000000</option></select></div>
+    <div><label for="pitch">Наклон камеры сверху: <span id="pv">12</span>°</label><input id="pitch" type="range" min="0" max="40" value="12"></div>
+    <div><label for="zoom">Масштаб: <span id="zv">1.00</span></label><input id="zoom" type="range" min="70" max="140" value="100"></div>
+    <div><label for="fill">Заполняющий свет: <span id="fv">0.5</span></label><input id="fill" type="range" min="0" max="20" value="5"></div>
+  </div>
+  <label for="q">Качество WebP: <span id="qv">90</span>%</label><input id="q" type="range" min="40" max="100" value="90">
+
+  <button id="go" disabled>Запечь и скачать .webp</button>
+  <div id="bar"><i></i></div><div id="msg">Выберите файл модели.</div>
+  <canvas id="prev"></canvas>
+  <div id="out" hidden>
+    <label>Вставьте в <code>window.P360CFG</code> игры (или пришлите файл — вшью сам):</label>
+    <pre id="cfg"></pre>
+  </div>
+  <small>Кадры лежат сеткой по 6 в ряд. Лист не шире 16 000 px — это предел WebP; если не влезает, baker сообщит.</small>
+</main>
+
+<script type="module">
+import * as THREE from 'three';
+import {GLTFLoader} from 'three/addons/loaders/GLTFLoader.js';
+import {RoomEnvironment} from 'three/addons/environments/RoomEnvironment.js';
+
+const $=s=>document.querySelector(s), msg=(t,er)=>{$('#msg').textContent=t;$('#msg').className=er?'er':''};
+const prog=p=>{$('#bar i').style.width=Math.round(p*100)+'%'};
+const tick=()=>new Promise(r=>setTimeout(r));
+let model=null;
+for(const [id,out,f] of [['pitch','pv',v=>v],['zoom','zv',v=>(v/100).toFixed(2)],['fill','fv',v=>(v/10).toFixed(1)],['q','qv',v=>v]])$('#'+id).oninput=()=>$('#'+out).textContent=f($('#'+id).value);
+
+$('#file').onchange=async e=>{
+  const f=e.target.files[0]; if(!f)return; model=null;$('#go').disabled=true;prog(0);
+  try{
+    msg('Читаю модель…');
+    const buf=await f.arrayBuffer(), loader=new GLTFLoader();
+    const gltf=await new Promise((ok,no)=>loader.parse(/\.gltf$/i.test(f.name)?new TextDecoder().decode(buf):buf,'',ok,no));
+    model=gltf.scene; $('#go').disabled=false; msg('Модель загружена: '+f.name+'. Нажмите «Запечь».');
+    const slug=f.name.replace(/\.[^.]+$/,'').toLowerCase(); const m={car:/car|auto|sport|порш|porsche/,house:/house|pent|home|villa|mansion|мансион/,watch:/watch|clock|rolex|ролекс/,ship:/ship|yacht|boat|лодк/};
+    for(const k in m)if(m[k].test(slug))$('#slot').value=k;
+  }catch(err){console.error(err);msg('Не удалось прочитать модель: '+(err.message||err)+'. Для .gltf с внешними файлами сохраните модель как .glb.',1)}
+};
+
+$('#go').onclick=async()=>{
+  if(!model)return; $('#go').disabled=true; $('#out').hidden=true;
+  let renderer,pm;
+  try{
+    const N=+$('#n').value, S=+$('#size').value, SS=+$('#ss').value, transp=$('#bg').value==='transparent',
+          pitch=+$('#pitch').value*Math.PI/180, zoom=+$('#zoom').value/100, fillI=+$('#fill').value/10, Q=+$('#q').value/100, slot=$('#slot').value;
+    const COLS=6, ROWS=Math.ceil(N/COLS);
+
+    // невидимый канвас; фон всегда прозрачный, чёрный (если нужен) подкладывается при склейке
+    renderer=new THREE.WebGLRenderer({antialias:true,alpha:true,preserveDrawingBuffer:true});
+    renderer.setPixelRatio(1);renderer.outputColorSpace=THREE.SRGBColorSpace;renderer.toneMapping=THREE.ACESFilmicToneMapping;
+    renderer.setClearColor(0x000000,0);
+    pm=new THREE.PMREMGenerator(renderer);const scene=new THREE.Scene();
+    scene.environment=pm.fromScene(new RoomEnvironment(),.04).texture;
+    const sun=new THREE.DirectionalLight(0xffffff,1.6);sun.position.set(3,5,4);scene.add(sun);
+    if(fillI>0){const fl=new THREE.DirectionalLight(0xffffff,fillI);fl.position.set(-4,2,-3);scene.add(fl)}
+    const pivot=new THREE.Group();scene.add(pivot);
+    const obj=model.clone(true);pivot.add(obj);
+    const box=new THREE.Box3().setFromObject(obj),c=box.getCenter(new THREE.Vector3());obj.position.sub(c);
+    const r=box.getSize(new THREE.Vector3()).length()/2;            // радиус описанной сферы — при вращении ничего не обрежется
+    const cam=new THREE.PerspectiveCamera(30,1,r/50,r*50), dist=r/Math.sin(THREE.MathUtils.degToRad(15))/zoom;
+    cam.position.set(0,Math.sin(pitch)*dist,Math.cos(pitch)*dist);cam.lookAt(0,0,0);
+
+    // ПРОХОД 1: маленькие кадры → общая рамка объекта по всем углам поворота
+    const P=256;renderer.setSize(P,P,false);
+    const probe=document.createElement('canvas');probe.width=probe.height=P;const pg=probe.getContext('2d',{willReadFrequently:true});
+    let x0=P,y0=P,x1=0,y1=0;
+    for(let i=0;i<N;i++){
+      pivot.rotation.y=i/N*Math.PI*2;renderer.render(scene,cam);pg.clearRect(0,0,P,P);pg.drawImage(renderer.domElement,0,0);
+      const d=pg.getImageData(0,0,P,P).data;
+      for(let y=0;y<P;y++)for(let x=0;x<P;x++)if(d[(y*P+x)*4+3]>10){if(x<x0)x0=x;if(x>x1)x1=x;if(y<y0)y0=y;if(y>y1)y1=y}
+      prog(i/N*.2);msg('Измеряю рамку объекта… '+(i+1)+'/'+N);if(i%6===5)await tick();
+    }
+    if(x1<x0)throw new Error('модель не видна в кадре — попробуйте другой масштаб');
+    const mg=Math.round(P*.03);x0=Math.max(0,x0-mg);y0=Math.max(0,y0-mg);x1=Math.min(P-1,x1+mg);y1=Math.min(P-1,y1+mg);
+    const bx=x0/P,by=y0/P,bw=(x1-x0+1)/P,bh=(y1-y0+1)/P, big=Math.max(bw,bh);
+    const FW=Math.round(bw/big*S), FH=Math.round(bh/big*S);              // итоговый кадр
+    const SW=COLS*FW, SH=ROWS*FH;
+    if(SW>16000||SH>16000)throw new Error('лист получается '+SW+'×'+SH+' px — больше предела WebP, уменьшите размер кадра');
+
+    // ПРОХОД 2: рендер только области объекта в большом разрешении, затем уменьшение до FW×FH
+    const R=S*SS/big, rw=Math.round(bw*R), rh=Math.round(bh*R);
+    renderer.setSize(rw,rh,false);
+    cam.setViewOffset(Math.round(R),Math.round(R),Math.round(bx*R),Math.round(by*R),rw,rh);cam.updateProjectionMatrix();
+    const strip=document.createElement('canvas');strip.width=SW;strip.height=SH;const g=strip.getContext('2d');
+    g.imageSmoothingEnabled=true;g.imageSmoothingQuality='high';
+    if(!transp){g.fillStyle='#000';g.fillRect(0,0,SW,SH)}
+    for(let i=0;i<N;i++){                                            // ровно один оборот: 0°, 360/N, …
+      pivot.rotation.y=i/N*Math.PI*2;renderer.render(scene,cam);
+      g.drawImage(renderer.domElement,0,0,rw,rh,(i%COLS)*FW,Math.floor(i/COLS)*FH,FW,FH);
+      prog(.2+(i+1)/N*.7);msg('Снимаю кадр '+(i+1)+' из '+N+'…');await tick();
+    }
+    renderer.dispose();pm.dispose();renderer=null;
+    msg('Кодирую WebP…');
+    const blob=await new Promise(rs=>strip.toBlob(rs,'image/webp',Q));
+    if(!blob)throw new Error('браузер не смог закодировать изображение (слишком большой размер?)');
+    const ext=blob.type==='image/webp'?'webp':'png';
+    if(ext!=='webp')msg('Этот браузер не умеет кодировать WebP — сохранён PNG. Откройте baker в Chrome/Edge/Firefox для .webp.',1);
+    const url=URL.createObjectURL(blob),a=document.createElement('a');a.href=url;a.download=slot+'.'+ext;document.body.appendChild(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(url),4000);
+    const pv=$('#prev');pv.width=SW;pv.height=SH;pv.style.display='block';pv.getContext('2d').drawImage(strip,0,0);
+    $('#cfg').textContent=slot+":{sheet:'"+slot+"."+ext+"',cols:"+COLS+",rows:"+ROWS+",count:"+N+"}";$('#out').hidden=false;prog(1);
+    if(ext==='webp')msg('Готово: '+slot+'.webp, '+(blob.size/1024).toFixed(0)+' КБ · кадр '+FW+'×'+FH+' px, лист '+SW+'×'+SH+'.');
+  }catch(err){console.error(err);msg('Ошибка: '+(err.message||err),1);try{renderer&&renderer.dispose();pm&&pm.dispose()}catch(_){}}
+  $('#go').disabled=false;
+};
+</script>
+</body>
+</html>
